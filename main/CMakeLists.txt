@@ -11,6 +11,10 @@ endif()
 
 list(APPEND main_priv_requires espressif__mdns)
 
+if(CONFIG_STORE_HISTORY)
+    list(APPEND main_priv_requires fatfs)
+endif()
+
 idf_component_register(SRCS "esp32_nat_router.c"
                             "portmap.c"
                             "dhcp_manager.c"
@@ -19,10 +23,6 @@ idf_component_register(SRCS "esp32_nat_router.c"
                             "led_strip_status.c"
                     INCLUDE_DIRS "."
                     PRIV_REQUIRES ${main_priv_requires})
-if(CONFIG_STORE_HISTORY)
-    list(APPEND main_priv_requires fatfs)
-endif()
-
 # Keep packet-path hooks optimized for speed; other main code is size-optimized.
 target_compile_options(__idf_main PRIVATE -O2)
 # Setup and event-handling files build for size; netif_hooks.c stays on -O2
