@@ -40,7 +40,7 @@ input[type=submit]{background:#2478d0;color:white;border:0;border-radius:10px;pa
 #define INDEX_CHUNK_STATUS_OPEN "<h2>Network status</h2><section class='status-table'><table>"
 #define INDEX_CHUNK_STATUS_CLOSE "</table></section>"
 #if !CONFIG_ETH_UPLINK
-#define INDEX_CHUNK_BUTTONS "<nav class='button-container'><a href='/setup' class='nav-button'>Quick setup</a><a href='/scan' class='nav-button'>Wi-Fi scan</a><a href='/config' class='nav-button'>Settings</a></nav>"
+#define INDEX_CHUNK_BUTTONS "<nav class='button-container'><a href='/setup' class='nav-button'>Quick setup</a><a href='/scan' class='nav-button'>Wi-Fi scan</a><a href='/config' class='nav-button'>Settings</a></nav><section style='margin-top:14px;padding:16px;border:1px solid var(--line);border-radius:16px;background:var(--panel2)'><div style='font-size:1rem;font-weight:600;margin-bottom:4px'>Internet Speed Test</div><div style='font-size:.82rem;color:var(--muted);margin-bottom:12px'>Test this device through your router using Cloudflare</div><a class='nav-button' href='https://speed.cloudflare.com/' target='_blank' rel='noopener noreferrer'>Start Speed Test</a></section>"
 #else
 #define INDEX_CHUNK_BUTTONS "<nav class='button-container'><a href='/config' class='nav-button'>Settings</a></nav>"
 #endif
