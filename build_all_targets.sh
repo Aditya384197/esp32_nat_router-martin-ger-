@@ -180,6 +180,8 @@ save_binary_artifacts() {
 
     # Create artifacts directory if it doesn't exist
     mkdir -p "$artifacts_dir"
+    # Remove stale outputs so a failed/partial build cannot publish old firmware.
+    rm -f "$artifacts_dir"/*.bin "$artifacts_dir/build_info.txt"
 
     # Find and copy relevant binary files
     local build_dir="${TARGET_BUILD_DIR[$target]:-build}"
@@ -189,35 +191,35 @@ save_binary_artifacts() {
     if [ -f "$build_dir/esp32_nat_router.bin" ]; then
         cp "$build_dir/esp32_nat_router.bin" "$artifacts_dir/"
         print_status "  ✓ Copied esp32_nat_router.bin"
-        ((files_copied++))
+        files_copied=$((files_copied + 1))
     fi
     
     # Bootloader binary
     if [ -f "$build_dir/bootloader/bootloader.bin" ]; then
         cp "$build_dir/bootloader/bootloader.bin" "$artifacts_dir/"
         print_status "  ✓ Copied bootloader.bin"
-        ((files_copied++))
+        files_copied=$((files_copied + 1))
     fi
     
     # Partition table
     if [ -f "$build_dir/partition_table/partition-table.bin" ]; then
         cp "$build_dir/partition_table/partition-table.bin" "$artifacts_dir/"
         print_status "  ✓ Copied partition-table.bin"
-        ((files_copied++))
+        files_copied=$((files_copied + 1))
     fi
 
     # OTA data initial (required for OTA partition layout)
     if [ -f "$build_dir/ota_data_initial.bin" ]; then
         cp "$build_dir/ota_data_initial.bin" "$artifacts_dir/"
         print_status "  ✓ Copied ota_data_initial.bin"
-        ((files_copied++))
+        files_copied=$((files_copied + 1))
     fi
 
     # Combined firmware (if available)
     if [ -f "$build_dir/esp32_nat_router-merged.bin" ]; then
         cp "$build_dir/esp32_nat_router-merged.bin" "$artifacts_dir/"
         print_status "  ✓ Copied esp32_nat_router-merged.bin"
-        ((files_copied++))
+        files_copied=$((files_copied + 1))
     fi
     
     # Copy any other .bin files
@@ -227,7 +229,7 @@ save_binary_artifacts() {
             if [ ! -f "$artifacts_dir/$filename" ]; then
                 cp "$bin_file" "$artifacts_dir/"
                 print_status "  ✓ Copied $filename"
-                ((files_copied++))
+                files_copied=$((files_copied + 1))
             fi
         fi
     done
