@@ -38,7 +38,7 @@ build_target() {
   cp "${build_dir}/ota_data_initial.bin" "${out}/ota_data_initial.bin"
   for file in "${out}/esp32_nat_router.bin" "${out}/bootloader.bin" "${out}/partition-table.bin" "${out}/ota_data_initial.bin"; do
     test -s "${file}"
-    echo "Verified: ${file} ($(stat -c%s "${file}" bytes))"
+    echo "Verified: ${file} ($(stat -c%s "${file}") bytes)"
   done
 }
 
