@@ -1,0 +1,49 @@
+name: ESP32 NAT Router Firmware
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ESP32 and ESP32-S3 firmware
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Build with ESP-IDF 5.5.4
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/project" \
+            -w /project \
+            espressif/idf:v5.5.4 \
+            bash -lc 'source /opt/esp/idf/export.sh >/dev/null && chmod +x build_all_targets.sh && ./build_all_targets.sh'
+
+      - name: Verify clean firmware outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in esp32 esp32s3; do
+            dir="firmware_$target"
+            for file in esp32_nat_router.bin bootloader.bin partition-table.bin ota_data_initial.bin; do
+              test -s "$dir/$file"
+              echo "OK: $dir/$file ($(stat -c%s "$dir/$file") bytes)"
+            done
+          done
+
+      - name: Upload flash files
+        uses: actions/upload-artifact@v4
+        with:
+          name: NAT-Router-ESP32-ESP32S3-Firmware
+          path: |
+            firmware_esp32/
+            firmware_esp32s3/
+          if-no-files-found: error
+          retention-days: 30
