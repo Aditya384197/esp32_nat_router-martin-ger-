@@ -11,6 +11,20 @@
 <link rel='icon' href='favicon.png'>\
 </head>\
 <style>\
+:root{color-scheme:light;--ui-bg:#f2f3f7;--ui-card:#fff;--ui-text:#17181c;--ui-muted:#737782;--ui-line:#e5e7ec;--ui-blue:#1677ff}\
+body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Segoe UI',sans-serif!important;background:var(--ui-bg)!important;color:var(--ui-text)!important;line-height:1.45!important;letter-spacing:-.01em!important}\
+#container{background:var(--ui-card)!important;border:1px solid var(--ui-line)!important;border-radius:22px!important;box-shadow:0 8px 30px rgba(20,30,50,.06)!important;backdrop-filter:none!important}\
+h1,h2,h3{color:var(--ui-text)!important;text-shadow:none!important;font-weight:700!important;letter-spacing:-.035em!important}\
+h2{border-bottom:1px solid var(--ui-line)!important;padding-bottom:.5rem!important}\
+a{color:var(--ui-blue)!important}\
+input[type=text],input[type=password],input[type=number],select,textarea{background:#f8f9fb!important;border:1px solid var(--ui-line)!important;border-radius:12px!important;color:var(--ui-text)!important}\
+input:focus,select:focus,textarea:focus{outline:none!important;border-color:var(--ui-blue)!important;box-shadow:0 0 0 3px rgba(22,119,255,.12)!important}\
+.ok-button,.nav-link,.nav-button,.connect-button,.select-button,.green-button,.modal-box button{background:var(--ui-blue)!important;color:white!important;border:0!important;border-radius:12px!important;box-shadow:none!important;text-shadow:none!important}\
+.red-button,.orange-button{background:#e5484d!important;color:#fff!important;border:0!important;border-radius:10px!important;box-shadow:none!important}\
+.data-table,.status-table,.acl-section{background:#f8f9fb!important;border:1px solid var(--ui-line)!important;border-radius:16px!important}\
+.data-table thead{background:#edf2fa!important}.data-table th{color:#333!important}.data-table td,.status-table td{border-color:var(--ui-line)!important}\
+.modal-box{background:white!important;border:1px solid var(--ui-line)!important;border-radius:18px!important;box-shadow:0 16px 45px rgba(0,0,0,.12)!important}.modal-box h3{color:#e5484d!important}.modal-box p{color:var(--ui-text)!important}\
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}\
 * { box-sizing: border-box; margin: 0; padding: 0; }\
 body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%); color: #e0e0e0; padding: 1rem; min-height: 100vh; line-height: 1.6; }\
 h1 { font-size: 1.5rem; font-weight: 600; color: #00d9ff; margin-bottom: 1rem; text-shadow: 0 0 20px rgba(0, 217, 255, 0.3); }\
