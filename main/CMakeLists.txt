@@ -1,7 +1,8 @@
 set(main_priv_requires
     pcap_capture esp_wifi esp_netif console nvs_flash driver esp_http_server
     cmd_router dhcpserver wpa_supplicant cmd_system acl remote_console
-    syslog oled_display json esp_wireguard esp_eth http_server mqtt_ha app_update)
+    syslog oled_display json esp_wireguard esp_eth http_server mqtt_ha app_update
+    fatfs)
 
 # ESP32-C5 uses a bit-bang WS2812 driver; all other targets use the RMT-backed
 # espressif/led_strip managed component.
@@ -10,10 +11,6 @@ if(NOT IDF_TARGET STREQUAL "esp32c5")
 endif()
 
 list(APPEND main_priv_requires espressif__mdns)
-
-if(CONFIG_STORE_HISTORY)
-    list(APPEND main_priv_requires fatfs)
-endif()
 
 idf_component_register(SRCS "esp32_nat_router.c"
                             "portmap.c"
