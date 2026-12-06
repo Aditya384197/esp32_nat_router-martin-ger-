@@ -18,6 +18,8 @@
 #include "esp_timer.h"
 #include "esp_http_server.h"
 #include "esp_ota_ops.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "lwip/lwip_napt.h"
@@ -36,6 +38,8 @@ static esp_netif_t *ap_netif;
 static esp_netif_t *sta_netif;
 static esp_timer_handle_t reconnect_timer;
 static bool sta_configured;
+static EventGroupHandle_t wifi_ready_group;
+#define AP_READY_BIT BIT0
 
 static char up_ssid[33];
 static char up_pass[65];
@@ -128,6 +132,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
             break;
         case WIFI_EVENT_AP_START:
             enable_napt();
+            if (wifi_ready_group) xEventGroupSetBits(wifi_ready_group, AP_READY_BIT);
             break;
         default:
             break;
@@ -145,6 +150,8 @@ static void wifi_start(void)
 {
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
+    wifi_ready_group = xEventGroupCreate();
+    if (!wifi_ready_group) ESP_ERROR_CHECK(ESP_ERR_NO_MEM);
     ap_netif = esp_netif_create_default_wifi_ap();
     sta_netif = esp_netif_create_default_wifi_sta();
 
@@ -209,6 +216,15 @@ static void wifi_start(void)
 #endif
 
     ESP_ERROR_CHECK(esp_wifi_start());
+
+    /* Do not mark an OTA image healthy until the phone-facing AP is actually up. */
+    EventBits_t ready = xEventGroupWaitBits(wifi_ready_group, AP_READY_BIT,
+                                            pdFALSE, pdTRUE, pdMS_TO_TICKS(10000));
+    if ((ready & AP_READY_BIT) == 0) {
+        ESP_LOGE(TAG, "Wi-Fi AP did not start; refusing to validate this firmware");
+        ESP_ERROR_CHECK(ESP_ERR_TIMEOUT);
+    }
+
     /* No modem sleep: biggest single latency/throughput win */
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
 }
