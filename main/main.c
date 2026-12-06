@@ -233,6 +233,7 @@ static const char PAGE[] =
 "<input id=ap type=password placeholder='New password (min 8, blank = keep)' maxlength=63>"
 "<button onclick=save()>Save &amp; reboot</button>"
 "<h3>Firmware update (OTA)</h3>"
+"<p>Choose esp32_nat_router.bin from the folder for this exact board. Do not upload bootloader, partition-table or ota_data files.</p>"
 "<input type=file id=f accept=.bin><button onclick=ota()>Upload &amp; update</button>"
 "<div id=o></div>"
 "<script>"
