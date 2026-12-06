@@ -17,6 +17,9 @@ CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_DISABLE=y
 CONFIG_FREERTOS_HZ=1000
 
 # ---- Logging off (no UART printing while routing) ----
+# ---- OTA safety: roll back failed images; app confirms after startup ----
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
 CONFIG_LOG_DEFAULT_LEVEL_ERROR=y
 CONFIG_BOOTLOADER_LOG_LEVEL_ERROR=y
 
