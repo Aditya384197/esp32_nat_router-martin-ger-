@@ -378,7 +378,7 @@ static esp_err_t h_ota(httpd_req_t *req)
     return ESP_OK;
 }
 
-static void http_start(void)
+static esp_err_t http_start(void)
 {
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
     c.stack_size = 6144;
@@ -386,7 +386,11 @@ static void http_start(void)
     c.max_uri_handlers = 6;
     c.lru_purge_enable = true;
     httpd_handle_t srv;
-    if (httpd_start(&srv, &c) != ESP_OK) { ESP_LOGE(TAG, "httpd start failed"); return; }
+    esp_err_t err = httpd_start(&srv, &c);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "httpd start failed: %s", esp_err_to_name(err));
+        return err;
+    }
     httpd_uri_t u[] = {
         { .uri = "/",     .method = HTTP_GET,  .handler = h_root },
         { .uri = "/cfg",  .method = HTTP_GET,  .handler = h_cfg },
@@ -394,7 +398,15 @@ static void http_start(void)
         { .uri = "/save", .method = HTTP_POST, .handler = h_save },
         { .uri = "/ota",  .method = HTTP_POST, .handler = h_ota },
     };
-    for (size_t i = 0; i < sizeof(u) / sizeof(u[0]); i++) httpd_register_uri_handler(srv, &u[i]);
+    for (size_t i = 0; i < sizeof(u) / sizeof(u[0]); i++) {
+        err = httpd_register_uri_handler(srv, &u[i]);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "HTTP route registration failed: %s", esp_err_to_name(err));
+            httpd_stop(srv);
+            return err;
+        }
+    }
+    return ESP_OK;
 }
 
 /* ------------------------------------------------------------------ main */
@@ -414,7 +426,7 @@ void app_main(void)
     nv_load("apass", ap_pass, sizeof(ap_pass), DEF_AP_PASS);
 
     wifi_start();
-    http_start();
+    ESP_ERROR_CHECK(http_start());
 
     /*
      * With bootloader rollback enabled, every OTA image starts in
