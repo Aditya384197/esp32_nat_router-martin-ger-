@@ -1,6 +1,5 @@
 build/**
 build_*/**
-firmware_*/
 .pio*
 .vscode
 .vscode/*
