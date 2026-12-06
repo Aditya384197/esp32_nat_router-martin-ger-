@@ -4,6 +4,7 @@
  * with optional device names for user-friendly identification.
  */
 
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 #include "esp_log.h"
@@ -18,6 +19,9 @@
 #define DHCP_RES_SIZE (sizeof(struct dhcp_reservation_entry) * MAX_DHCP_RESERVATIONS)
 
 static const char *TAG = "dhcp_mgr";
+
+/* Shared DHCP reservation table used by the DHCP server and router UI. */
+struct dhcp_reservation_entry dhcp_reservations[MAX_DHCP_RESERVATIONS];
 
 esp_err_t get_dhcp_reservations() {
     esp_err_t err;
