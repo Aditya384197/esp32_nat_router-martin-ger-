@@ -44,20 +44,47 @@ static char ap_pass[65];
 
 /* ------------------------------------------------------------------ NVS */
 
+static const char *legacy_key_for(const char *key)
+{
+    if (strcmp(key, "ussid") == 0) return "ssid";
+    if (strcmp(key, "upass") == 0) return "passwd";
+    if (strcmp(key, "assid") == 0) return "ap_ssid";
+    if (strcmp(key, "apass") == 0) return "ap_passwd";
+    return NULL;
+}
+
 static void nv_load(const char *key, char *out, size_t len, const char *def)
 {
     nvs_handle_t h;
     size_t l = len;
     out[0] = 0;
+
+    /* Prefer this firmware's namespace. */
     if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
-        if (nvs_get_str(h, key, out, &l) != ESP_OK) {
-            out[0] = 0;
-            if (def) strlcpy(out, def, len);
+        l = len;
+        if (nvs_get_str(h, key, out, &l) == ESP_OK) {
+            nvs_close(h);
+            return;
         }
         nvs_close(h);
-    } else if (def) {
-        strlcpy(out, def, len);
     }
+
+    /*
+     * Preserve credentials saved by the original Martin Ger firmware.
+     * Its namespace is "esp32_nat" and its keys are ssid/passwd/ap_ssid/ap_passwd.
+     */
+    const char *legacy_key = legacy_key_for(key);
+    if (legacy_key && nvs_open("esp32_nat", NVS_READONLY, &h) == ESP_OK) {
+        l = len;
+        if (nvs_get_str(h, legacy_key, out, &l) == ESP_OK) {
+            nvs_close(h);
+            ESP_LOGI(TAG, "Loaded legacy router setting: %s", legacy_key);
+            return;
+        }
+        nvs_close(h);
+    }
+
+    if (def) strlcpy(out, def, len);
 }
 
 static esp_err_t nv_save_all(void)
