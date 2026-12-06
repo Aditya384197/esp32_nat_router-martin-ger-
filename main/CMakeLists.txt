@@ -7,6 +7,7 @@ idf_component_register(
         "${CMAKE_SOURCE_DIR}/include"
     PRIV_REQUIRES
         esp_wifi
+        freertos
         esp_netif
         esp_event
         nvs_flash
