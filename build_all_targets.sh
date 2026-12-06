@@ -1,49 +1,42 @@
 #!/usr/bin/env bash
-# Build only the supported ESP32 and ESP32-S3 firmware targets.
+# Build only the supported classic ESP32 target.
 set -euo pipefail
 
-TARGETS=(esp32 esp32s3)
+TARGET="esp32"
+BUILD_DIR="build_esp32"
+SDKCONFIG_FILE="sdkconfig.esp32"
 OTA_SLOT_BYTES=$((1536 * 1024))
-OTA_MAX_PERCENT=95
+OTA_WARN_PERCENT=90
 
-build_target() {
-  local target="$1"
-  local build_dir="build_${target}"
-  local sdkconfig_file="sdkconfig.${target}"
-  local defaults="sdkconfig.defaults"
-  [[ "${target}" == "esp32s3" ]] && defaults+=";sdkconfig.defaults.esp32s3"
+echo "===== Building ${TARGET} only ====="
+idf.py -B "${BUILD_DIR}" -D "SDKCONFIG=${SDKCONFIG_FILE}" -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults" set-target "${TARGET}"
+idf.py -B "${BUILD_DIR}" -D "SDKCONFIG=${SDKCONFIG_FILE}" -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults" fullclean
+idf.py -B "${BUILD_DIR}" -D "SDKCONFIG=${SDKCONFIG_FILE}" -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults" build
 
-  echo "===== Building ${target} ====="
-  local args=(-B "${build_dir}" -D "SDKCONFIG=${sdkconfig_file}" -D "SDKCONFIG_DEFAULTS=${defaults}")
-  idf.py "${args[@]}" set-target "${target}"
-  idf.py "${args[@]}" clean
-  idf.py "${args[@]}" build
+APP="${BUILD_DIR}/esp32_nat_router.bin"
+test -s "${APP}"
+APP_SIZE=$(stat -c%s "${APP}" 2>/dev/null || stat -f%z "${APP}")
+if (( APP_SIZE > OTA_SLOT_BYTES )); then
+  echo "ERROR: ESP32 app (${APP_SIZE} bytes) exceeds OTA slot (${OTA_SLOT_BYTES} bytes)."
+  exit 1
+fi
+PERCENT=$((APP_SIZE * 100 / OTA_SLOT_BYTES))
+echo "ESP32 OTA slot usage: ${APP_SIZE}/${OTA_SLOT_BYTES} bytes (${PERCENT}%)"
+if (( PERCENT >= OTA_WARN_PERCENT )); then
+  echo "WARNING: ESP32 app is using at least ${OTA_WARN_PERCENT}% of the OTA slot."
+fi
 
-  local app="${build_dir}/esp32_nat_router.bin"
-  test -s "${app}"
-  local size
-  size=$(stat -c%s "${app}" 2>/dev/null || stat -f%z "${app}")
-  local percent=$((size * 100 / OTA_SLOT_BYTES))
-  echo "OTA slot usage: ${size}/${OTA_SLOT_BYTES} bytes (${percent}%)"
-  if (( percent >= OTA_MAX_PERCENT )); then
-    echo "WARNING: app uses ${percent}% of OTA slot (threshold ${OTA_MAX_PERCENT}%)"
-  fi
+OUT="firmware_esp32"
+mkdir -p "${OUT}"
+rm -f "${OUT}"/*.bin
+cp "${APP}" "${OUT}/esp32_nat_router.bin"
+cp "${BUILD_DIR}/bootloader/bootloader.bin" "${OUT}/bootloader.bin"
+cp "${BUILD_DIR}/partition_table/partition-table.bin" "${OUT}/partition-table.bin"
+cp "${BUILD_DIR}/ota_data_initial.bin" "${OUT}/ota_data_initial.bin"
 
-  local out="firmware_${target}"
-  mkdir -p "${out}"
-  rm -f "${out}"/*.bin
-  cp "${app}" "${out}/esp32_nat_router.bin"
-  cp "${build_dir}/bootloader/bootloader.bin" "${out}/bootloader.bin"
-  cp "${build_dir}/partition_table/partition-table.bin" "${out}/partition-table.bin"
-  cp "${build_dir}/ota_data_initial.bin" "${out}/ota_data_initial.bin"
-  for file in "${out}/esp32_nat_router.bin" "${out}/bootloader.bin" "${out}/partition-table.bin" "${out}/ota_data_initial.bin"; do
-    test -s "${file}"
-    echo "Verified: ${file} ($(stat -c%s "${file}") bytes)"
-  done
-}
-
-for target in "${TARGETS[@]}"; do
-  build_target "${target}"
+for FILE in "${OUT}/esp32_nat_router.bin" "${OUT}/bootloader.bin" "${OUT}/partition-table.bin" "${OUT}/ota_data_initial.bin"; do
+  test -s "${FILE}"
+  echo "Verified: ${FILE} ($(stat -c%s "${FILE}") bytes)"
 done
 
-echo "Both ESP32 and ESP32-S3 firmware builds completed successfully."
+echo "ESP32 firmware build completed successfully. No ESP32-S3 build was run."
