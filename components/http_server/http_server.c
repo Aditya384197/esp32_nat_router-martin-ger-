@@ -88,21 +88,14 @@ static void html_escape_to(char *dst, size_t dst_len, const char *src)
 static const char *get_client_ip(httpd_req_t *req, char *buf, size_t buf_len)
 {
     int sockfd = httpd_req_to_sockfd(req);
-    struct sockaddr_in6 addr6;
-    socklen_t addr_len = sizeof(addr6);
-    if (getpeername(sockfd, (struct sockaddr *)&addr6, &addr_len) == 0) {
-        /* ESP-IDF httpd uses IPv6 sockets; IPv4 clients appear as
-         * ::ffff:x.x.x.x (IPv4-mapped IPv6).  Extract the IPv4 part. */
-        if (addr6.sin6_family == AF_INET6) {
-            struct in_addr ipv4;
-            memcpy(&ipv4, addr6.sin6_addr.s6_addr + 12, 4);
-            inet_ntoa_r(ipv4, buf, buf_len);
-        } else {
-            struct sockaddr_in *addr4 = (struct sockaddr_in *)&addr6;
-            inet_ntoa_r(addr4->sin_addr, buf, buf_len);
-        }
+    /* IPv6 is disabled in sdkconfig.defaults; use the IPv4 socket
+     * address exposed by ESP-IDF's HTTP server. */
+    struct sockaddr_in addr4;
+    socklen_t addr_len = sizeof(addr4);
+    if (getpeername(sockfd, (struct sockaddr *)&addr4, &addr_len) == 0) {
+        inet_ntoa_r(addr4.sin_addr, buf, buf_len);
     } else {
-        strncpy(buf, "unknown", buf_len);
+        strlcpy(buf, "unknown", buf_len);
     }
     return buf;
 }
@@ -134,17 +127,13 @@ static esp_err_t http_open_fn(httpd_handle_t hd, int sockfd)
     setsockopt(sockfd, IPPROTO_TCP, TCP_KEEPINTVL, &ka_intvl, sizeof(ka_intvl));
     setsockopt(sockfd, IPPROTO_TCP, TCP_KEEPCNT, &ka_cnt, sizeof(ka_cnt));
 
-    struct sockaddr_in6 local_addr6;
-    socklen_t addr_len = sizeof(local_addr6);
+    /* IPv6 is disabled for this low-overhead NAT build. */
+    struct sockaddr_in local_addr;
+    socklen_t addr_len = sizeof(local_addr);
     uint32_t local_ip = 0;  /* network byte order */
 
-    if (getsockname(sockfd, (struct sockaddr *)&local_addr6, &addr_len) == 0) {
-        if (local_addr6.sin6_family == AF_INET6) {
-            /* IPv4-mapped IPv6: last 4 bytes of s6_addr are the IPv4 address */
-            memcpy(&local_ip, local_addr6.sin6_addr.s6_addr + 12, 4);
-        } else {
-            local_ip = ((struct sockaddr_in *)&local_addr6)->sin_addr.s_addr;
-        }
+    if (getsockname(sockfd, (struct sockaddr *)&local_addr, &addr_len) == 0) {
+        local_ip = local_addr.sin_addr.s_addr;
     }
 
     /* Identify which interface the connection arrived on */
