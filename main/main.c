@@ -131,6 +131,9 @@ static void wifi_start(void)
     esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER,
                            &offer_dns, sizeof(offer_dns));
 
+    /* Restart DHCP after changing its DNS offer; otherwise clients get no IP. */
+    ESP_ERROR_CHECK(esp_netif_dhcps_start(ap_netif));
+
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
