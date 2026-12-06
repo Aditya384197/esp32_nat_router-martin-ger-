@@ -1,0 +1,415 @@
+/*
+ * ESP32 Fast NAT Router - minimal build
+ *
+ * Features (and nothing else):
+ *   - WiFi STA uplink (normal or hidden SSID, SSID + password)
+ *   - WiFi AP downlink (own SSID + password, changeable)
+ *   - NAT routing, tuned for throughput
+ *   - Web page: uplink signal strength (RSSI), settings, OTA update
+ */
+#include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include "esp_log.h"
+#include "esp_event.h"
+#include "esp_wifi.h"
+#include "esp_netif.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "esp_http_server.h"
+#include "esp_ota_ops.h"
+#include "nvs_flash.h"
+#include "nvs.h"
+#include "lwip/lwip_napt.h"
+
+static const char *TAG = "fastrt";
+
+/* Compile-time speed switches */
+#define USE_HT40_BANDWIDTH 1   /* 40 MHz channel (needs uplink router with 40 MHz) */
+#define AP_MAX_CLIENTS     8
+
+#define NS            "fastrt"
+#define DEF_AP_SSID   "ESP32_Fast_Router"
+#define DEF_AP_PASS   "12345678"
+
+static esp_netif_t *ap_netif;
+static esp_netif_t *sta_netif;
+static esp_timer_handle_t reconnect_timer;
+static bool sta_configured;
+
+static char up_ssid[33];
+static char up_pass[65];
+static char ap_ssid[33];
+static char ap_pass[65];
+
+/* ------------------------------------------------------------------ NVS */
+
+static void nv_load(const char *key, char *out, size_t len, const char *def)
+{
+    nvs_handle_t h;
+    size_t l = len;
+    out[0] = 0;
+    if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_str(h, key, out, &l) != ESP_OK) {
+            out[0] = 0;
+            if (def) strlcpy(out, def, len);
+        }
+        nvs_close(h);
+    } else if (def) {
+        strlcpy(out, def, len);
+    }
+}
+
+static esp_err_t nv_save_all(void)
+{
+    nvs_handle_t h;
+    esp_err_t e = nvs_open(NS, NVS_READWRITE, &h);
+    if (e != ESP_OK) return e;
+    nvs_set_str(h, "ussid", up_ssid);
+    nvs_set_str(h, "upass", up_pass);
+    nvs_set_str(h, "assid", ap_ssid);
+    nvs_set_str(h, "apass", ap_pass);
+    e = nvs_commit(h);
+    nvs_close(h);
+    return e;
+}
+
+/* ------------------------------------------------------------------ WiFi */
+
+static void reconnect_cb(void *arg)
+{
+    esp_wifi_connect();
+}
+
+static void enable_napt(void)
+{
+    esp_netif_ip_info_t ip;
+    if (esp_netif_get_ip_info(ap_netif, &ip) == ESP_OK && ip.ip.addr != 0) {
+        ip_napt_enable(ip.ip.addr, 1);
+    }
+}
+
+static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    if (base == WIFI_EVENT) {
+        switch (id) {
+        case WIFI_EVENT_STA_START:
+            if (sta_configured) esp_wifi_connect();
+            break;
+        case WIFI_EVENT_STA_DISCONNECTED:
+            if (sta_configured) esp_timer_start_once(reconnect_timer, 1000 * 1000);
+            break;
+        case WIFI_EVENT_AP_START:
+            enable_napt();
+            break;
+        default:
+            break;
+        }
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        esp_netif_dns_info_t dns;
+        if (esp_netif_get_dns_info(sta_netif, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK) {
+            esp_netif_set_dns_info(ap_netif, ESP_NETIF_DNS_MAIN, &dns);
+        }
+        enable_napt();
+    }
+}
+
+static void wifi_start(void)
+{
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    ap_netif = esp_netif_create_default_wifi_ap();
+    sta_netif = esp_netif_create_default_wifi_sta();
+
+    /* Make the DHCP server hand out a DNS server (set to the uplink DNS on connect) */
+    esp_netif_dns_info_t dns0 = {0};
+    dns0.ip.type = ESP_IPADDR_TYPE_V4;
+    dns0.ip.u_addr.ip4.addr = esp_ip4addr_aton("8.8.8.8");
+    esp_netif_dhcps_stop(ap_netif);
+    esp_netif_set_dns_info(ap_netif, ESP_NETIF_DNS_MAIN, &dns0);
+    uint8_t offer_dns = 0x02; /* OFFER_DNS */
+    esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER,
+                           &offer_dns, sizeof(offer_dns));
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+
+    esp_timer_create_args_t ta = { .callback = reconnect_cb, .name = "reconn" };
+    ESP_ERROR_CHECK(esp_timer_create(&ta, &reconnect_timer));
+
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, NULL));
+
+    sta_configured = (strlen(up_ssid) > 0);
+    ESP_ERROR_CHECK(esp_wifi_set_mode(sta_configured ? WIFI_MODE_APSTA : WIFI_MODE_AP));
+
+    /* AP */
+    wifi_config_t ap = { 0 };
+    strlcpy((char *)ap.ap.ssid, ap_ssid, sizeof(ap.ap.ssid));
+    ap.ap.ssid_len = strlen(ap_ssid);
+    strlcpy((char *)ap.ap.password, ap_pass, sizeof(ap.ap.password));
+    ap.ap.authmode = (strlen(ap_pass) >= 8) ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    /* CCMP (AES) only: TKIP would disable 802.11n speeds for the clients */
+    ap.ap.pairwise_cipher = WIFI_CIPHER_TYPE_CCMP;
+    ap.ap.max_connection = AP_MAX_CLIENTS;
+    ap.ap.channel = 1; /* follows the uplink channel automatically in APSTA mode */
+    ap.ap.beacon_interval = 100;
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
+
+    /* STA: SSID + password. Works for hidden SSIDs too (directed probe, all channels). */
+    if (sta_configured) {
+        wifi_config_t sta = { 0 };
+        strlcpy((char *)sta.sta.ssid, up_ssid, sizeof(sta.sta.ssid));
+        strlcpy((char *)sta.sta.password, up_pass, sizeof(sta.sta.password));
+        sta.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+        sta.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL; /* if several APs share the SSID, take the strongest */
+        sta.sta.threshold.authmode = (strlen(up_pass) > 0) ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
+        sta.sta.pmf_cfg.capable = true;
+        sta.sta.pmf_cfg.required = false;
+        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta));
+        ESP_ERROR_CHECK(esp_wifi_set_protocol(WIFI_IF_STA, WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N));
+#if USE_HT40_BANDWIDTH
+        ESP_ERROR_CHECK(esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT40));
+#endif
+    }
+    ESP_ERROR_CHECK(esp_wifi_set_protocol(WIFI_IF_AP, WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N));
+#if USE_HT40_BANDWIDTH
+    ESP_ERROR_CHECK(esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT40));
+#endif
+
+    ESP_ERROR_CHECK(esp_wifi_start());
+    /* No modem sleep: biggest single latency/throughput win */
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
+}
+
+/* ------------------------------------------------------------------ Web UI */
+
+static const char PAGE[] =
+"<!doctype html><html><head><meta charset=utf-8>"
+"<meta name=viewport content='width=device-width,initial-scale=1'>"
+"<title>Fast Router</title><style>"
+"body{font-family:sans-serif;max-width:420px;margin:auto;padding:12px}"
+"input,button{width:100%;padding:10px;margin:4px 0;box-sizing:border-box;font-size:16px}"
+"input[type=checkbox]{width:auto}.b{font-size:28px;font-weight:bold}"
+"</style></head><body>"
+"<h3>Uplink signal</h3><div class=b id=s>...</div><div id=d></div>"
+"<h3>Uplink WiFi (also hidden)</h3>"
+"<input id=us placeholder='Uplink WiFi name (SSID)' maxlength=32>"
+"<input id=up type=password placeholder=password maxlength=63>"
+"<label><input type=checkbox id=op> Open network (no password)</label>"
+"<h3>This router's WiFi</h3>"
+"<input id=as placeholder='Router WiFi name' maxlength=31>"
+"<input id=ap type=password placeholder='New password (min 8, blank = keep)' maxlength=63>"
+"<button onclick=save()>Save &amp; reboot</button>"
+"<h3>Firmware update (OTA)</h3>"
+"<input type=file id=f accept=.bin><button onclick=ota()>Upload &amp; update</button>"
+"<div id=o></div>"
+"<script>"
+"const $=i=>document.getElementById(i);"
+"fetch('/cfg').then(r=>r.json()).then(c=>{$('us').value=c.us;$('as').value=c.as;"
+"$('up').placeholder=c.hp?'password (saved, blank = keep)':'password';});"
+"function q(){fetch('/rssi').then(r=>r.json()).then(d=>{"
+"if(!d.c){$('s').textContent='Not connected';$('d').textContent='';return;}"
+"const r=d.r;let t=r>=-50?'Excellent (very close)':r>=-60?'Very good':r>=-67?'Good':"
+"r>=-75?'Fair':r>=-85?'Weak (move closer)':'Very weak';"
+"$('s').textContent=r+' dBm';$('d').textContent=t;"
+"}).catch(()=>{}).finally(()=>setTimeout(q,2000));}q();"
+"function save(){const b=new URLSearchParams({ussid:$('us').value,upass:$('up').value,"
+"uopen:$('op').checked?1:0,assid:$('as').value,apass:$('ap').value});"
+"fetch('/save',{method:'POST',body:b}).then(r=>r.text()).then(t=>alert(t));}"
+"function ota(){const f=$('f').files[0];if(!f)return;const x=new XMLHttpRequest();"
+"x.open('POST','/ota');x.upload.onprogress=e=>{$('o').textContent=Math.round(e.loaded*100/e.total)+'%'};"
+"x.onload=()=>{$('o').textContent=x.responseText};"
+"x.onerror=()=>{$('o').textContent='Done or rebooting'};x.send(f);}"
+"</script></body></html>";
+
+static void json_str(char *dst, size_t len, const char *src)
+{
+    size_t o = 0;
+    for (; *src && o + 7 < len; src++) {
+        unsigned char c = (unsigned char)*src;
+        if (c == '"' || c == '\\') { dst[o++] = '\\'; dst[o++] = c; }
+        else if (c < 0x20) { o += snprintf(dst + o, len - o, "\\u%04x", c); }
+        else dst[o++] = c;
+    }
+    dst[o] = 0;
+}
+
+static void url_decode(char *s)
+{
+    char *o = s;
+    while (*s) {
+        if (*s == '+') { *o++ = ' '; s++; }
+        else if (*s == '%' && s[1] && s[2]) {
+            char h[3] = { s[1], s[2], 0 };
+            *o++ = (char)strtol(h, NULL, 16);
+            s += 3;
+        } else *o++ = *s++;
+    }
+    *o = 0;
+}
+
+static esp_err_t h_root(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/html");
+    return httpd_resp_send(req, PAGE, HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t h_cfg(httpd_req_t *req)
+{
+    char a[80], b[80], out[256];
+    json_str(a, sizeof(a), up_ssid);
+    json_str(b, sizeof(b), ap_ssid);
+    snprintf(out, sizeof(out), "{\"us\":\"%s\",\"as\":\"%s\",\"hp\":%d}", a, b, strlen(up_pass) ? 1 : 0);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t h_rssi(httpd_req_t *req)
+{
+    wifi_ap_record_t rec;
+    char out[48];
+    if (esp_wifi_sta_get_ap_info(&rec) == ESP_OK) {
+        snprintf(out, sizeof(out), "{\"c\":1,\"r\":%d}", rec.rssi);
+    } else {
+        snprintf(out, sizeof(out), "{\"c\":0}");
+    }
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+}
+
+static void restart_cb(void *arg) { esp_restart(); }
+
+static void schedule_restart(void)
+{
+    esp_timer_handle_t t;
+    esp_timer_create_args_t a = { .callback = restart_cb, .name = "rst" };
+    if (esp_timer_create(&a, &t) == ESP_OK) esp_timer_start_once(t, 1500 * 1000);
+}
+
+static esp_err_t h_save(httpd_req_t *req)
+{
+    char body[512];
+    if (req->content_len == 0 || req->content_len >= sizeof(body)) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Bad request");
+    }
+    size_t got = 0;
+    while (got < req->content_len) {
+        int r = httpd_req_recv(req, body + got, req->content_len - got);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (r <= 0) return ESP_FAIL;
+        got += r;
+    }
+    body[got] = 0;
+
+    char us[33] = "", up[65] = "", as[33] = "", ap[65] = "", uo[4] = "";
+    httpd_query_key_value(body, "ussid", us, sizeof(us));
+    httpd_query_key_value(body, "upass", up, sizeof(up));
+    httpd_query_key_value(body, "assid", as, sizeof(as));
+    httpd_query_key_value(body, "apass", ap, sizeof(ap));
+    httpd_query_key_value(body, "uopen", uo, sizeof(uo));
+    url_decode(us); url_decode(up); url_decode(as); url_decode(ap);
+
+    if (strlen(as) == 0 || strlen(as) > 31) {
+        httpd_resp_set_type(req, "text/plain");
+        return httpd_resp_sendstr(req, "Router WiFi name must be 1-31 characters.");
+    }
+    if (strlen(ap) > 0 && strlen(ap) < 8) {
+        httpd_resp_set_type(req, "text/plain");
+        return httpd_resp_sendstr(req, "Router WiFi password must be at least 8 characters.");
+    }
+    bool open = (uo[0] == '1');
+    bool ssid_changed = (strcmp(us, up_ssid) != 0);
+    if (strlen(us) > 0 && strlen(up) == 0 && !open && (ssid_changed || strlen(up_pass) == 0)) {
+        httpd_resp_set_type(req, "text/plain");
+        return httpd_resp_sendstr(req, "Enter the uplink password (or tick Open network).");
+    }
+
+    strlcpy(up_ssid, us, sizeof(up_ssid));
+    if (open) up_pass[0] = 0;
+    else if (strlen(up) > 0) strlcpy(up_pass, up, sizeof(up_pass));
+    strlcpy(ap_ssid, as, sizeof(ap_ssid));
+    if (strlen(ap) > 0) strlcpy(ap_pass, ap, sizeof(ap_pass));
+
+    httpd_resp_set_type(req, "text/plain");
+    if (nv_save_all() != ESP_OK) {
+        return httpd_resp_sendstr(req, "Save failed.");
+    }
+    httpd_resp_sendstr(req, "Saved. Rebooting... reconnect to the router WiFi.");
+    schedule_restart();
+    return ESP_OK;
+}
+
+static esp_err_t h_ota(httpd_req_t *req)
+{
+    const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
+    httpd_resp_set_type(req, "text/plain");
+    if (!part || req->content_len == 0 || req->content_len > part->size) {
+        return httpd_resp_sendstr(req, "Invalid firmware size.");
+    }
+    esp_ota_handle_t h;
+    if (esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &h) != ESP_OK) {
+        return httpd_resp_sendstr(req, "OTA begin failed.");
+    }
+    char *buf = malloc(4096);
+    if (!buf) { esp_ota_abort(h); return httpd_resp_sendstr(req, "Out of memory."); }
+
+    size_t left = req->content_len;
+    while (left > 0) {
+        int r = httpd_req_recv(req, buf, left < 4096 ? left : 4096);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (r <= 0 || esp_ota_write(h, buf, r) != ESP_OK) {
+            free(buf);
+            esp_ota_abort(h);
+            return httpd_resp_sendstr(req, "Upload failed.");
+        }
+        left -= r;
+    }
+    free(buf);
+    if (esp_ota_end(h) != ESP_OK || esp_ota_set_boot_partition(part) != ESP_OK) {
+        return httpd_resp_sendstr(req, "Invalid firmware image.");
+    }
+    httpd_resp_sendstr(req, "Update OK. Rebooting...");
+    schedule_restart();
+    return ESP_OK;
+}
+
+static void http_start(void)
+{
+    httpd_config_t c = HTTPD_DEFAULT_CONFIG();
+    c.stack_size = 6144;
+    c.max_open_sockets = 4;
+    c.max_uri_handlers = 6;
+    c.lru_purge_enable = true;
+    httpd_handle_t srv;
+    if (httpd_start(&srv, &c) != ESP_OK) { ESP_LOGE(TAG, "httpd start failed"); return; }
+    httpd_uri_t u[] = {
+        { .uri = "/",     .method = HTTP_GET,  .handler = h_root },
+        { .uri = "/cfg",  .method = HTTP_GET,  .handler = h_cfg },
+        { .uri = "/rssi", .method = HTTP_GET,  .handler = h_rssi },
+        { .uri = "/save", .method = HTTP_POST, .handler = h_save },
+        { .uri = "/ota",  .method = HTTP_POST, .handler = h_ota },
+    };
+    for (size_t i = 0; i < sizeof(u) / sizeof(u[0]); i++) httpd_register_uri_handler(srv, &u[i]);
+}
+
+/* ------------------------------------------------------------------ main */
+
+void app_main(void)
+{
+    esp_err_t e = nvs_flash_init();
+    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        e = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(e);
+
+    nv_load("ussid", up_ssid, sizeof(up_ssid), "");
+    nv_load("upass", up_pass, sizeof(up_pass), "");
+    nv_load("assid", ap_ssid, sizeof(ap_ssid), DEF_AP_SSID);
+    nv_load("apass", ap_pass, sizeof(ap_pass), DEF_AP_PASS);
+
+    wifi_start();
+    http_start();
+}
