@@ -415,4 +415,19 @@ void app_main(void)
 
     wifi_start();
     http_start();
+
+    /*
+     * With bootloader rollback enabled, every OTA image starts in
+     * PENDING_VERIFY state. Confirm it only after Wi-Fi/AP and the HTTP
+     * management/OTA server have initialized successfully. Otherwise the
+     * bootloader can restore the previous firmware on the next reset.
+     */
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    esp_ota_img_states_t ota_state;
+    if (esp_ota_get_state_partition(running, &ota_state) == ESP_OK &&
+        ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
+        ESP_LOGI(TAG, "OTA image started successfully; confirming partition %s",
+                 running->label);
+        ESP_ERROR_CHECK(esp_ota_mark_app_valid_cancel_rollback());
+    }
 }
