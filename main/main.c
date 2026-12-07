@@ -148,6 +148,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
 
 static void wifi_start(void)
 {
+    esp_log_level_set("*", ESP_LOG_NONE);   /* no UART work while routing */
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     wifi_ready_group = xEventGroupCreate();
@@ -240,6 +241,7 @@ static const char PAGE[] =
 "input[type=checkbox]{width:auto}.b{font-size:28px;font-weight:bold}"
 "</style></head><body>"
 "<h3>Uplink signal</h3><div class=b id=s>...</div><div id=d></div>"
+"<button onclick=q()>Refresh signal</button>"
 "<h3>Uplink WiFi (also hidden)</h3>"
 "<input id=us placeholder='Uplink WiFi name (SSID)' maxlength=32>"
 "<input id=up type=password placeholder=password maxlength=63>"
@@ -261,7 +263,7 @@ static const char PAGE[] =
 "const r=d.r;let t=r>=-50?'Excellent (very close)':r>=-60?'Very good':r>=-67?'Good':"
 "r>=-75?'Fair':r>=-85?'Weak (move closer)':'Very weak';"
 "$('s').textContent=r+' dBm';$('d').textContent=t;"
-"}).catch(()=>{}).finally(()=>setTimeout(q,2000));}q();"
+"}).catch(()=>{$('s').textContent='Error';});}q();"
 "function save(){const b=new URLSearchParams({ussid:$('us').value,upass:$('up').value,"
 "uopen:$('op').checked?1:0,assid:$('as').value,apass:$('ap').value});"
 "fetch('/save',{method:'POST',body:b}).then(r=>r.text()).then(t=>alert(t));}"
@@ -426,7 +428,8 @@ static esp_err_t http_start(void)
 {
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
     c.stack_size = 6144;
-    c.max_open_sockets = 4;
+    c.task_priority = 2;      /* far below lwIP (18) and WiFi (23): never steals packet-path CPU */
+    c.max_open_sockets = 3;
     c.max_uri_handlers = 6;
     c.lru_purge_enable = true;
     httpd_handle_t srv;
