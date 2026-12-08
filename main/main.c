@@ -288,9 +288,12 @@ static void wifi_start(void)
          * The single radio follows the upstream channel when STA associates. */
     }
 
-    ESP_ERROR_CHECK(esp_wifi_start());
-    /* No modem sleep: biggest single latency/throughput win */
+    /* Disable modem sleep before Wi-Fi starts and before STA association.
+     * This avoids power-save wake latency on the internet forwarding path.
+     * It uses more power, but this router is intended for continuous performance. */
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
+
+    ESP_ERROR_CHECK(esp_wifi_start());
 
     /* AP stays available even while the uplink is scanning or reconnecting. */
     /* Do not drop idle phones after the 5 minute default */
