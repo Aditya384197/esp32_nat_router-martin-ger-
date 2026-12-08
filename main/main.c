@@ -216,12 +216,18 @@ static void wifi_start(void)
     esp_netif_dns_info_t dns0 = {0};
     dns0.ip.type = ESP_IPADDR_TYPE_V4;
     dns0.ip.u_addr.ip4.addr = esp_ip4addr_aton("8.8.8.8");
-    ESP_ERROR_CHECK(esp_netif_dhcps_stop(ap_netif));
+    esp_err_t dhcp_err = esp_netif_dhcps_stop(ap_netif);
+    if (dhcp_err != ESP_OK && dhcp_err != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED) {
+        ESP_ERROR_CHECK(dhcp_err);
+    }
     ESP_ERROR_CHECK(esp_netif_set_dns_info(ap_netif, ESP_NETIF_DNS_MAIN, &dns0));
     uint8_t offer_dns = 0x02; /* OFFER_DNS */
     ESP_ERROR_CHECK(esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER,
                                            &offer_dns, sizeof(offer_dns)));
-    ESP_ERROR_CHECK(esp_netif_dhcps_start(ap_netif));
+    dhcp_err = esp_netif_dhcps_start(ap_netif);
+    if (dhcp_err != ESP_OK && dhcp_err != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STARTED) {
+        ESP_ERROR_CHECK(dhcp_err);
+    }
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
