@@ -167,7 +167,7 @@ static void wifi_start(void)
                            &offer_dns, sizeof(offer_dns));
 
     /* Restart DHCP after changing its DNS offer; otherwise clients get no IP. */
-    ESP_ERROR_CHECK(esp_netif_dhcps_start(ap_netif));
+    esp_netif_dhcps_start(ap_netif);
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
@@ -232,46 +232,7 @@ static void wifi_start(void)
 
 /* ------------------------------------------------------------------ Web UI */
 
-static const char PAGE[] =
-"<!doctype html><html><head><meta charset=utf-8>"
-"<meta name=viewport content='width=device-width,initial-scale=1'>"
-"<title>Fast Router</title><style>"
-"body{font-family:sans-serif;max-width:420px;margin:auto;padding:12px}"
-"input,button{width:100%;padding:10px;margin:4px 0;box-sizing:border-box;font-size:16px}"
-"input[type=checkbox]{width:auto}.b{font-size:28px;font-weight:bold}"
-"</style></head><body>"
-"<h3>Uplink signal</h3><div class=b id=s>...</div><div id=d></div>"
-"<button onclick=q()>Refresh signal</button>"
-"<h3>Uplink WiFi (also hidden)</h3>"
-"<input id=us placeholder='Uplink WiFi name (SSID)' maxlength=32>"
-"<input id=up type=password placeholder=password maxlength=63>"
-"<label><input type=checkbox id=op> Open network (no password)</label>"
-"<h3>This router's WiFi</h3>"
-"<input id=as placeholder='Router WiFi name' maxlength=31>"
-"<input id=ap type=password placeholder='New password (min 8, blank = keep)' maxlength=63>"
-"<button onclick=save()>Save &amp; reboot</button>"
-"<h3>Firmware update (OTA)</h3>"
-"<p>Choose esp32_nat_router.bin from the folder for this exact board. Do not upload bootloader, partition-table or ota_data files.</p>"
-"<input type=file id=f accept=.bin><button onclick=ota()>Upload &amp; update</button>"
-"<div id=o></div>"
-"<script>"
-"const $=i=>document.getElementById(i);"
-"fetch('/cfg').then(r=>r.json()).then(c=>{$('us').value=c.us;$('as').value=c.as;"
-"$('up').placeholder=c.hp?'password (saved, blank = keep)':'password';});"
-"function q(){fetch('/rssi').then(r=>r.json()).then(d=>{"
-"if(!d.c){$('s').textContent='Not connected';$('d').textContent='';return;}"
-"const r=d.r;let t=r>=-50?'Excellent (very close)':r>=-60?'Very good':r>=-67?'Good':"
-"r>=-75?'Fair':r>=-85?'Weak (move closer)':'Very weak';"
-"$('s').textContent=r+' dBm';$('d').textContent=t;"
-"}).catch(()=>{$('s').textContent='Error';});}q();"
-"function save(){const b=new URLSearchParams({ussid:$('us').value,upass:$('up').value,"
-"uopen:$('op').checked?1:0,assid:$('as').value,apass:$('ap').value});"
-"fetch('/save',{method:'POST',body:b}).then(r=>r.text()).then(t=>alert(t));}"
-"function ota(){const f=$('f').files[0];if(!f)return;const x=new XMLHttpRequest();"
-"x.open('POST','/ota');x.upload.onprogress=e=>{$('o').textContent=Math.round(e.loaded*100/e.total)+'%'};"
-"x.onload=()=>{$('o').textContent=x.responseText};"
-"x.onerror=()=>{$('o').textContent='Done or rebooting'};x.send(f);}"
-"</script></body></html>";
+#include "web_page.h"
 
 static void json_str(char *dst, size_t len, const char *src)
 {
