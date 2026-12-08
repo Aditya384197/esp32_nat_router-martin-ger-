@@ -18,6 +18,9 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
+      - name: Generate embedded web page
+        run: python3 web/gen_page.py
+
       - name: Build with ESP-IDF 5.5.4
         run: |
           docker run --rm \
