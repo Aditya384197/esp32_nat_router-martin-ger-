@@ -27,7 +27,7 @@
 static const char *TAG = "fastrt";
 
 /* Compile-time speed switches */
-#define USE_HT40_BANDWIDTH 0   /* 0 = 20 MHz (stable). 1 = 40 MHz: try only after everything is stable */
+#define USE_HT40_BANDWIDTH 1   /* Prefer 40 MHz when the upstream AP supports it; otherwise the link negotiates narrower. */
 #define AP_MAX_CLIENTS     8
 
 #define NS            "fastrt"
@@ -96,11 +96,11 @@ static esp_err_t nv_save_all(void)
     nvs_handle_t h;
     esp_err_t e = nvs_open(NS, NVS_READWRITE, &h);
     if (e != ESP_OK) return e;
-    nvs_set_str(h, "ussid", up_ssid);
-    nvs_set_str(h, "upass", up_pass);
-    nvs_set_str(h, "assid", ap_ssid);
-    nvs_set_str(h, "apass", ap_pass);
-    e = nvs_commit(h);
+    e = nvs_set_str(h, "ussid", up_ssid);
+    if (e == ESP_OK) e = nvs_set_str(h, "upass", up_pass);
+    if (e == ESP_OK) e = nvs_set_str(h, "assid", ap_ssid);
+    if (e == ESP_OK) e = nvs_set_str(h, "apass", ap_pass);
+    if (e == ESP_OK) e = nvs_commit(h);
     nvs_close(h);
     return e;
 }
@@ -108,13 +108,14 @@ static esp_err_t nv_save_all(void)
 /* ------------------------------------------------------------------ WiFi */
 
 /* Stability state */
-#define STA_BOOT_WAIT_MS 12000  /* wait for the uplink before the AP appears */
-#define FAST_RETRIES     3      /* quick same-channel retries before a full scan */
+#define FAST_RETRIES          3      /* quick same-channel retries before a full scan */
+#define STABLE_LINK_RESET_US  60000000LL /* reset backoff only after 60 seconds of stable IP */
 #define STA_IP_BIT       BIT1
 
 static wifi_config_t sta_cfg;
 static uint8_t  last_chan;
 static uint8_t  retry_n;
+static int64_t  sta_got_ip_us;
 static volatile uint32_t dbg_disc, dbg_ip, dbg_why;
 
 static void reconnect_cb(void *arg)
@@ -128,8 +129,15 @@ static void reconnect_cb(void *arg)
         sta_cfg.sta.channel = 0;
         sta_cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     }
-    esp_wifi_set_config(WIFI_IF_STA, &sta_cfg);
-    esp_wifi_connect();
+    esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &sta_cfg);
+    if (err == ESP_OK) {
+        err = esp_wifi_connect();
+    }
+    if (err != ESP_OK) {
+        /* Keep retrying if the driver temporarily refuses a reconnect request. */
+        esp_timer_stop(reconnect_timer);
+        esp_timer_start_once(reconnect_timer, 2000000ULL);
+    }
 }
 
 static void enable_napt(void)
@@ -150,7 +158,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         case WIFI_EVENT_STA_CONNECTED: {
             wifi_event_sta_connected_t *e = (wifi_event_sta_connected_t *)data;
             last_chan = e->channel;
-            retry_n = 0;
+            /* Do not reset retry backoff on association alone. Wait for a stable IP. */
             break;
         }
         case WIFI_EVENT_STA_DISCONNECTED: {
@@ -158,10 +166,20 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
             dbg_disc++;
             dbg_why = e->reason;
             if (sta_configured) {
-                uint32_t d = retry_n == 0 ? 300 : retry_n < FAST_RETRIES ? 1000 : retry_n < 8 ? 3000 : 8000;
+                int64_t now = esp_timer_get_time();
+                if (sta_got_ip_us != 0 && now - sta_got_ip_us >= STABLE_LINK_RESET_US) {
+                    retry_n = 0;
+                }
+                sta_got_ip_us = 0;
+                static const uint32_t retry_delay_ms[] = {500, 1000, 2000, 4000, 8000, 15000, 30000, 60000};
+                uint8_t idx = retry_n;
+                if (idx >= sizeof(retry_delay_ms) / sizeof(retry_delay_ms[0])) {
+                    idx = sizeof(retry_delay_ms) / sizeof(retry_delay_ms[0]) - 1;
+                }
+                uint32_t delay_ms = retry_delay_ms[idx];
                 if (retry_n < 255) retry_n++;
                 esp_timer_stop(reconnect_timer);
-                esp_timer_start_once(reconnect_timer, (uint64_t)d * 1000);
+                esp_timer_start_once(reconnect_timer, (uint64_t)delay_ms * 1000ULL);
             }
             break;
         }
@@ -179,6 +197,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         }
         enable_napt();
         dbg_ip++;
+        sta_got_ip_us = esp_timer_get_time();
         if (wifi_ready_group) xEventGroupSetBits(wifi_ready_group, STA_IP_BIT);
     }
 }
@@ -197,16 +216,26 @@ static void wifi_start(void)
     esp_netif_dns_info_t dns0 = {0};
     dns0.ip.type = ESP_IPADDR_TYPE_V4;
     dns0.ip.u_addr.ip4.addr = esp_ip4addr_aton("8.8.8.8");
-    esp_netif_dhcps_stop(ap_netif);
-    esp_netif_set_dns_info(ap_netif, ESP_NETIF_DNS_MAIN, &dns0);
+    ESP_ERROR_CHECK(esp_netif_dhcps_stop(ap_netif));
+    ESP_ERROR_CHECK(esp_netif_set_dns_info(ap_netif, ESP_NETIF_DNS_MAIN, &dns0));
     uint8_t offer_dns = 0x02; /* OFFER_DNS */
-    esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER,
-                           &offer_dns, sizeof(offer_dns));
-    esp_netif_dhcps_start(ap_netif);
+    ESP_ERROR_CHECK(esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER,
+                                           &offer_dns, sizeof(offer_dns)));
+    ESP_ERROR_CHECK(esp_netif_dhcps_start(ap_netif));
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+
+    /* India permits 2.4 GHz channels 1-13; allow scans to find the router on 12/13 too. */
+    wifi_country_t country = {
+        .cc = "IN",
+        .schan = 1,
+        .nchan = 13,
+        .max_tx_power = 20,
+        .policy = WIFI_COUNTRY_POLICY_MANUAL,
+    };
+    ESP_ERROR_CHECK(esp_wifi_set_country(&country));
 
     esp_timer_create_args_t ta = { .callback = reconnect_cb, .name = "reconn" };
     ESP_ERROR_CHECK(esp_timer_create(&ta, &reconnect_timer));
@@ -249,23 +278,15 @@ static void wifi_start(void)
 #if USE_HT40_BANDWIDTH
         ESP_ERROR_CHECK(esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT40));
 #endif
-        /* Bring the uplink up FIRST (STA only). The AP then starts on the uplink's
-         * channel with the correct DNS, so clients never get kicked by a channel
-         * switch and never get a lease before the internet path is ready. */
-        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+        /* AP+STA start together below: the phone-facing AP is available immediately.
+         * The single radio follows the upstream channel when STA associates. */
     }
 
     ESP_ERROR_CHECK(esp_wifi_start());
     /* No modem sleep: biggest single latency/throughput win */
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
 
-    if (sta_configured) {
-        xEventGroupWaitBits(wifi_ready_group, STA_IP_BIT, pdFALSE, pdTRUE,
-                            pdMS_TO_TICKS(STA_BOOT_WAIT_MS));
-        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
-        /* Fewer false "link lost" events while the radio is busy with AP traffic */
-        esp_wifi_set_inactive_time(WIFI_IF_STA, 15);
-    }
+    /* AP stays available even while the uplink is scanning or reconnecting. */
     /* Do not drop idle phones after the 5 minute default */
     esp_wifi_set_inactive_time(WIFI_IF_AP, 1800);
 
@@ -319,7 +340,8 @@ static esp_err_t h_cfg(httpd_req_t *req)
     char a[80], b[80], out[256];
     json_str(a, sizeof(a), up_ssid);
     json_str(b, sizeof(b), ap_ssid);
-    snprintf(out, sizeof(out), "{\"us\":\"%s\",\"as\":\"%s\",\"hp\":%d}", a, b, strlen(up_pass) ? 1 : 0);
+    snprintf(out, sizeof(out), "{\"us\":\"%s\",\"as\":\"%s\",\"hp\":%d,\"uo\":%d}",
+             a, b, strlen(up_pass) ? 1 : 0, (up_ssid[0] && !up_pass[0]) ? 1 : 0);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
 }
