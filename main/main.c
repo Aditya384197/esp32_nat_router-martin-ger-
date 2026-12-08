@@ -27,7 +27,7 @@
 static const char *TAG = "fastrt";
 
 /* Compile-time speed switches */
-#define USE_HT40_BANDWIDTH 1   /* 40 MHz channel (needs uplink router with 40 MHz) */
+#define USE_HT40_BANDWIDTH 0   /* 0 = 20 MHz (stable). 1 = 40 MHz: try only after everything is stable */
 #define AP_MAX_CLIENTS     8
 
 #define NS            "fastrt"
@@ -107,8 +107,28 @@ static esp_err_t nv_save_all(void)
 
 /* ------------------------------------------------------------------ WiFi */
 
+/* Stability state */
+#define STA_BOOT_WAIT_MS 12000  /* wait for the uplink before the AP appears */
+#define FAST_RETRIES     3      /* quick same-channel retries before a full scan */
+#define STA_IP_BIT       BIT1
+
+static wifi_config_t sta_cfg;
+static uint8_t  last_chan;
+static uint8_t  retry_n;
+static volatile uint32_t dbg_disc, dbg_ip, dbg_why;
+
 static void reconnect_cb(void *arg)
 {
+    /* First retries look only on the channel we were on: no off-channel scan,
+     * so AP clients keep working. After that fall back to a full scan. */
+    if (retry_n < FAST_RETRIES && last_chan) {
+        sta_cfg.sta.channel = last_chan;
+        sta_cfg.sta.scan_method = WIFI_FAST_SCAN;
+    } else {
+        sta_cfg.sta.channel = 0;
+        sta_cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    }
+    esp_wifi_set_config(WIFI_IF_STA, &sta_cfg);
     esp_wifi_connect();
 }
 
@@ -127,9 +147,24 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         case WIFI_EVENT_STA_START:
             if (sta_configured) esp_wifi_connect();
             break;
-        case WIFI_EVENT_STA_DISCONNECTED:
-            if (sta_configured) esp_timer_start_once(reconnect_timer, 1000 * 1000);
+        case WIFI_EVENT_STA_CONNECTED: {
+            wifi_event_sta_connected_t *e = (wifi_event_sta_connected_t *)data;
+            last_chan = e->channel;
+            retry_n = 0;
             break;
+        }
+        case WIFI_EVENT_STA_DISCONNECTED: {
+            wifi_event_sta_disconnected_t *e = (wifi_event_sta_disconnected_t *)data;
+            dbg_disc++;
+            dbg_why = e->reason;
+            if (sta_configured) {
+                uint32_t d = retry_n == 0 ? 300 : retry_n < FAST_RETRIES ? 1000 : retry_n < 8 ? 3000 : 8000;
+                if (retry_n < 255) retry_n++;
+                esp_timer_stop(reconnect_timer);
+                esp_timer_start_once(reconnect_timer, (uint64_t)d * 1000);
+            }
+            break;
+        }
         case WIFI_EVENT_AP_START:
             enable_napt();
             if (wifi_ready_group) xEventGroupSetBits(wifi_ready_group, AP_READY_BIT);
@@ -143,6 +178,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
             esp_netif_set_dns_info(ap_netif, ESP_NETIF_DNS_MAIN, &dns);
         }
         enable_napt();
+        dbg_ip++;
+        if (wifi_ready_group) xEventGroupSetBits(wifi_ready_group, STA_IP_BIT);
     }
 }
 
@@ -165,8 +202,6 @@ static void wifi_start(void)
     uint8_t offer_dns = 0x02; /* OFFER_DNS */
     esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER,
                            &offer_dns, sizeof(offer_dns));
-
-    /* Restart DHCP after changing its DNS offer; otherwise clients get no IP. */
     esp_netif_dhcps_start(ap_netif);
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
@@ -180,9 +215,9 @@ static void wifi_start(void)
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, NULL));
 
     sta_configured = (strlen(up_ssid) > 0);
-    ESP_ERROR_CHECK(esp_wifi_set_mode(sta_configured ? WIFI_MODE_APSTA : WIFI_MODE_AP));
 
-    /* AP */
+    /* Configure AP (needs a mode that contains AP) */
+    ESP_ERROR_CHECK(esp_wifi_set_mode(sta_configured ? WIFI_MODE_APSTA : WIFI_MODE_AP));
     wifi_config_t ap = { 0 };
     strlcpy((char *)ap.ap.ssid, ap_ssid, sizeof(ap.ap.ssid));
     ap.ap.ssid_len = strlen(ap_ssid);
@@ -194,29 +229,45 @@ static void wifi_start(void)
     ap.ap.channel = 1; /* follows the uplink channel automatically in APSTA mode */
     ap.ap.beacon_interval = 100;
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
-
-    /* STA: SSID + password. Works for hidden SSIDs too (directed probe, all channels). */
-    if (sta_configured) {
-        wifi_config_t sta = { 0 };
-        strlcpy((char *)sta.sta.ssid, up_ssid, sizeof(sta.sta.ssid));
-        strlcpy((char *)sta.sta.password, up_pass, sizeof(sta.sta.password));
-        sta.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
-        sta.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL; /* if several APs share the SSID, take the strongest */
-        sta.sta.threshold.authmode = (strlen(up_pass) > 0) ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
-        sta.sta.pmf_cfg.capable = true;
-        sta.sta.pmf_cfg.required = false;
-        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta));
-        ESP_ERROR_CHECK(esp_wifi_set_protocol(WIFI_IF_STA, WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N));
-#if USE_HT40_BANDWIDTH
-        ESP_ERROR_CHECK(esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT40));
-#endif
-    }
     ESP_ERROR_CHECK(esp_wifi_set_protocol(WIFI_IF_AP, WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N));
 #if USE_HT40_BANDWIDTH
     ESP_ERROR_CHECK(esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT40));
 #endif
 
+    if (sta_configured) {
+        /* STA: SSID + password. Works for hidden SSIDs too (directed probe, all channels). */
+        memset(&sta_cfg, 0, sizeof(sta_cfg));
+        strlcpy((char *)sta_cfg.sta.ssid, up_ssid, sizeof(sta_cfg.sta.ssid));
+        strlcpy((char *)sta_cfg.sta.password, up_pass, sizeof(sta_cfg.sta.password));
+        sta_cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+        sta_cfg.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL; /* several APs with one SSID: strongest */
+        sta_cfg.sta.threshold.authmode = (strlen(up_pass) > 0) ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
+        sta_cfg.sta.pmf_cfg.capable = true;
+        sta_cfg.sta.pmf_cfg.required = false;
+        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta_cfg));
+        ESP_ERROR_CHECK(esp_wifi_set_protocol(WIFI_IF_STA, WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N));
+#if USE_HT40_BANDWIDTH
+        ESP_ERROR_CHECK(esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT40));
+#endif
+        /* Bring the uplink up FIRST (STA only). The AP then starts on the uplink's
+         * channel with the correct DNS, so clients never get kicked by a channel
+         * switch and never get a lease before the internet path is ready. */
+        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    }
+
     ESP_ERROR_CHECK(esp_wifi_start());
+    /* No modem sleep: biggest single latency/throughput win */
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
+
+    if (sta_configured) {
+        xEventGroupWaitBits(wifi_ready_group, STA_IP_BIT, pdFALSE, pdTRUE,
+                            pdMS_TO_TICKS(STA_BOOT_WAIT_MS));
+        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
+        /* Fewer false "link lost" events while the radio is busy with AP traffic */
+        esp_wifi_set_inactive_time(WIFI_IF_STA, 15);
+    }
+    /* Do not drop idle phones after the 5 minute default */
+    esp_wifi_set_inactive_time(WIFI_IF_AP, 1800);
 
     /* Do not mark an OTA image healthy until the phone-facing AP is actually up. */
     EventBits_t ready = xEventGroupWaitBits(wifi_ready_group, AP_READY_BIT,
@@ -225,9 +276,6 @@ static void wifi_start(void)
         ESP_LOGE(TAG, "Wi-Fi AP did not start; refusing to validate this firmware");
         ESP_ERROR_CHECK(ESP_ERR_TIMEOUT);
     }
-
-    /* No modem sleep: biggest single latency/throughput win */
-    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
 }
 
 /* ------------------------------------------------------------------ Web UI */
@@ -289,6 +337,18 @@ static esp_err_t h_rssi(httpd_req_t *req)
     return httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
 }
 
+static esp_err_t h_dbg(httpd_req_t *req)
+{
+    char out[200];
+    snprintf(out, sizeof(out),
+             "{\"up\":%u,\"disc\":%u,\"why\":%u,\"ip\":%u,\"ch\":%u,\"heap\":%u,\"min\":%u,\"rst\":%d}",
+             (unsigned)(esp_timer_get_time() / 1000000), (unsigned)dbg_disc, (unsigned)dbg_why,
+             (unsigned)dbg_ip, (unsigned)last_chan, (unsigned)esp_get_free_heap_size(),
+             (unsigned)esp_get_minimum_free_heap_size(), (int)esp_reset_reason());
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+}
+
 static void restart_cb(void *arg) { esp_restart(); }
 
 static void schedule_restart(void)
@@ -323,17 +383,17 @@ static esp_err_t h_save(httpd_req_t *req)
 
     if (strlen(as) == 0 || strlen(as) > 31) {
         httpd_resp_set_type(req, "text/plain");
-        return httpd_resp_sendstr(req, "Router WiFi name must be 1-31 characters.");
+        return httpd_resp_sendstr(req, "Router name: 1-31 chars");
     }
     if (strlen(ap) > 0 && strlen(ap) < 8) {
         httpd_resp_set_type(req, "text/plain");
-        return httpd_resp_sendstr(req, "Router WiFi password must be at least 8 characters.");
+        return httpd_resp_sendstr(req, "Router password: min 8");
     }
     bool open = (uo[0] == '1');
     bool ssid_changed = (strcmp(us, up_ssid) != 0);
     if (strlen(us) > 0 && strlen(up) == 0 && !open && (ssid_changed || strlen(up_pass) == 0)) {
         httpd_resp_set_type(req, "text/plain");
-        return httpd_resp_sendstr(req, "Enter the uplink password (or tick Open network).");
+        return httpd_resp_sendstr(req, "Uplink password?");
     }
 
     strlcpy(up_ssid, us, sizeof(up_ssid));
@@ -346,7 +406,7 @@ static esp_err_t h_save(httpd_req_t *req)
     if (nv_save_all() != ESP_OK) {
         return httpd_resp_sendstr(req, "Save failed.");
     }
-    httpd_resp_sendstr(req, "Saved. Rebooting... reconnect to the router WiFi.");
+    httpd_resp_sendstr(req, "Saved - rebooting");
     schedule_restart();
     return ESP_OK;
 }
@@ -356,11 +416,11 @@ static esp_err_t h_ota(httpd_req_t *req)
     const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
     httpd_resp_set_type(req, "text/plain");
     if (!part || req->content_len == 0 || req->content_len > part->size) {
-        return httpd_resp_sendstr(req, "Invalid firmware size.");
+        return httpd_resp_sendstr(req, "Bad file size");
     }
     esp_ota_handle_t h;
     if (esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &h) != ESP_OK) {
-        return httpd_resp_sendstr(req, "OTA begin failed.");
+        return httpd_resp_sendstr(req, "Update failed");
     }
     char *buf = malloc(4096);
     if (!buf) { esp_ota_abort(h); return httpd_resp_sendstr(req, "Out of memory."); }
@@ -378,9 +438,9 @@ static esp_err_t h_ota(httpd_req_t *req)
     }
     free(buf);
     if (esp_ota_end(h) != ESP_OK || esp_ota_set_boot_partition(part) != ESP_OK) {
-        return httpd_resp_sendstr(req, "Invalid firmware image.");
+        return httpd_resp_sendstr(req, "Bad firmware");
     }
-    httpd_resp_sendstr(req, "Update OK. Rebooting...");
+    httpd_resp_sendstr(req, "Updated - rebooting");
     schedule_restart();
     return ESP_OK;
 }
@@ -403,6 +463,7 @@ static esp_err_t http_start(void)
         { .uri = "/",     .method = HTTP_GET,  .handler = h_root },
         { .uri = "/cfg",  .method = HTTP_GET,  .handler = h_cfg },
         { .uri = "/rssi", .method = HTTP_GET,  .handler = h_rssi },
+        { .uri = "/dbg",  .method = HTTP_GET,  .handler = h_dbg },
         { .uri = "/save", .method = HTTP_POST, .handler = h_save },
         { .uri = "/ota",  .method = HTTP_POST, .handler = h_ota },
     };
